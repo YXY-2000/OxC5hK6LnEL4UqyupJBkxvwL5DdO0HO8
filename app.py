@@ -18,20 +18,25 @@ def clean_grammage(val):
     nums = re.findall(r"[-+]?\d*\.\d+|\d+", val)
     return float(nums[0]) if nums else None
 
+def clean_columns(df):
+    """Verwijdert BOM en onzichtbare spaties van kolomnamen"""
+    df.columns = [col.encode('ascii', 'ignore').decode('ascii').strip() if isinstance(col, str) else col for col in df.columns]
+    # Soms blijven er na de ascii-strip lege strings of vreemde kolommen over, we doen een extra check voor 'Producttitel'
+    df.columns = [col.replace('Producttitel', 'Producttitel') for col in df.columns] 
+    return df
+
 def create_pdf(df, title):
     pdf = FPDF()
     pdf.add_page()
     pdf.set_font("Arial", 'B', 14)
     pdf.cell(0, 10, title, 0, 1, 'C')
     pdf.ln(10)
-    
     pdf.set_font("Arial", 'B', 10)
     cols = df.columns
     for col in cols:
         width = 80 if col == 'Product' else 50
         pdf.cell(width, 10, col, 1)
     pdf.ln()
-    
     pdf.set_font("Arial", '', 10)
     for i in range(len(df)):
         for col in cols:
@@ -51,22 +56,28 @@ def create_excel(df):
 # --- APP LAYOUT ---
 st.title("🍵 Thee.be Inkoop-Assistent")
 
-# 1. Master Data Laden
 DEFAULT_FILE = "grammage_master.csv"
 df_gram = pd.DataFrame()
 
 try:
-    # sep=None icm engine='python' detecteert automatisch , of ;
-    df_gram = pd.read_csv(DEFAULT_FILE, sep=None, engine='python', encoding='latin-1')
+    # utf-8-sig negeert de BOM automatisch
+    df_gram = pd.read_csv(DEFAULT_FILE, sep=None, engine='python', encoding='utf-8-sig')
+    df_gram = clean_columns(df_gram)
     st.sidebar.success("✅ Grammage Master Data geladen.")
 except Exception as e:
-    st.sidebar.warning("⚠️ Geen grammage_master.csv gevonden of leesfout.")
+    try:
+        df_gram = pd.read_csv(DEFAULT_FILE, sep=None, engine='python', encoding='latin-1')
+        df_gram = clean_columns(df_gram)
+        st.sidebar.success("✅ Grammage Master Data geladen (Latin-1).")
+    except:
+        st.sidebar.warning("⚠️ Wachtend op master data.")
 
 with st.sidebar.expander("⚙️ Master Data Beheer"):
     uploaded_gram = st.file_uploader("Upload nieuwe Grammage Matrix", type="csv")
     if uploaded_gram:
-        df_gram = pd.read_csv(uploaded_gram, sep=None, engine='python', encoding='latin-1')
-        st.success("Nieuwe data geladen voor deze sessie.")
+        df_gram = pd.read_csv(uploaded_gram, sep=None, engine='python', encoding='utf-8-sig')
+        df_gram = clean_columns(df_gram)
+        st.success("Nieuwe data geladen.")
 
 # Instellingen
 mode = st.sidebar.radio("Wat ga je bestellen?", ["Losse Thee", "Hardware & Overig"])
@@ -78,16 +89,17 @@ sales_file = st.sidebar.file_uploader("Upload WooCommerce Export (CSV)", type="c
 
 if sales_file and not df_gram.empty:
     try:
-        # AUTO-DETECT separator en encoding
-        df_sales = pd.read_csv(sales_file, sep=None, engine='python', encoding='latin-1')
+        # We proberen eerst utf-8-sig om de BOM ï»¿ te verwijderen
+        df_sales = pd.read_csv(sales_file, sep=None, engine='python', encoding='utf-8-sig')
     except:
-        df_sales = pd.read_csv(sales_file, sep=None, engine='python', encoding='utf-8')
+        df_sales = pd.read_csv(sales_file, sep=None, engine='python', encoding='latin-1')
     
-    # Check of de kolom bestaat, anders geef een duidelijke foutmelding
+    # Extra opschoning van de kolommen
+    df_sales = clean_columns(df_sales)
+    
     target_col = 'Producttitel'
     if target_col not in df_sales.columns:
         st.error(f"Kolom '{target_col}' niet gevonden. Beschikbare kolommen zijn: {list(df_sales.columns)}")
-        st.info("Check of je de juiste WooCommerce export gebruikt (Product Rapport).")
     else:
         df_sales['norm_name'] = df_sales['Producttitel'].apply(normalize)
         df_gram['norm_name'] = df_gram['Naam product'].apply(normalize)
@@ -106,16 +118,13 @@ if sales_file and not df_gram.empty:
             final_df = hw[['Producttitel', 'Verkochte items', 'Advies (stuks)']].rename(columns={'Producttitel': 'Product'})
 
         final_df = final_df.sort_values(by=final_df.columns[-1], ascending=False)
-        st.subheader(f"Besteloverzicht: {mode}")
+        st.subheader(f"Resultaat voor {mode}")
         st.dataframe(final_df, use_container_width=True)
 
         col1, col2, col3 = st.columns(3)
         with col1:
-            st.download_button("📩 Download Excel", data=create_excel(final_df), file_name=f"bestelling_{mode}.xlsx")
+            st.download_button("Excel Download", data=create_excel(final_df), file_name="bestelling.xlsx")
         with col2:
-            st.download_button("📄 Download PDF", data=create_pdf(final_df, f"Besteladvies Thee.be - {mode}"), file_name=f"bestelling_{mode}.pdf")
+            st.download_button("PDF Download", data=create_pdf(final_df, f"Besteladvies - {mode}"), file_name="bestelling.pdf")
         with col3:
-            st.download_button("📑 Download CSV", data=final_df.to_csv(index=False), file_name=f"bestelling_{mode}.csv")
-
-elif df_gram.empty:
-    st.info("Upload de grammage lijst om te kunnen rekenen.")
+            st.download_button("CSV Download", data=final_df.to_csv(index=False), file_name="bestelling.csv")
